@@ -66,6 +66,7 @@ namespace winrt::TerminalApp::implementation
         void Shutdown();
         void SetPendingToastTag(const winrt::hstring& tag);
         void ClearPendingToast();
+        bool NotificationsMuted() const;
         void ClosePane();
 
         void SetTabText(winrt::hstring title);
@@ -152,6 +153,7 @@ namespace winrt::TerminalApp::implementation
         winrt::Windows::UI::Xaml::Controls::MenuFlyoutItem _exportTabMenuItem{};
         winrt::Windows::UI::Xaml::Controls::MenuFlyoutItem _findMenuItem{};
         winrt::Windows::UI::Xaml::Controls::MenuFlyoutItem _restartConnectionMenuItem{};
+        winrt::Windows::UI::Xaml::Controls::MenuFlyoutItem _muteNotificationsMenuItem{};
         winrt::Windows::UI::Xaml::Controls::MenuFlyoutItem _closeOtherTabsMenuItem{};
         winrt::Windows::UI::Xaml::Controls::MenuFlyoutItem _closeTabsAfterMenuItem{};
         winrt::Windows::UI::Xaml::Controls::MenuFlyoutItem _closePaneMenuItem{};
@@ -222,6 +224,7 @@ namespace winrt::TerminalApp::implementation
         void _UpdateHeaderControlMaxWidth(const winrt::Microsoft::Terminal::Settings::Model::WindowSettings& windowSettings);
 
         void _CreateContextMenu();
+        void _toggleNotificationsMuted();
         winrt::hstring _CreateToolTipTitle();
 
         void _DetachEventHandlersFromContent(const uint32_t paneId);

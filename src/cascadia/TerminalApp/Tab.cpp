@@ -1010,6 +1010,22 @@ namespace winrt::TerminalApp::implementation
         }
     }
 
+    bool Tab::NotificationsMuted() const
+    {
+        return _tabStatus.IsNotificationsMuted();
+    }
+
+    void Tab::_toggleNotificationsMuted()
+    {
+        const auto muted = !_tabStatus.IsNotificationsMuted();
+        _tabStatus.IsNotificationsMuted(muted);
+        _muteNotificationsMenuItem.Text(muted ? RS_(L"UnmuteNotificationsText") : RS_(L"MuteNotificationsText"));
+        if (muted)
+        {
+            ClearPendingToast();
+        }
+    }
+
     // Method Description:
     // - Closes the currently focused pane in this tab. If it's the last pane in
     //   this tab, our Closed event will be fired (at a later time) for anyone
@@ -1833,6 +1849,27 @@ namespace winrt::TerminalApp::implementation
             Automation::AutomationProperties::SetHelpText(_restartConnectionMenuItem, restartConnectionToolTip);
         }
 
+        {
+            // "Mute notifications"
+            Controls::FontIcon muteNotificationsSymbol;
+            muteNotificationsSymbol.FontFamily(Media::FontFamily{ L"Segoe Fluent Icons, Segoe MDL2 Assets" });
+            muteNotificationsSymbol.Glyph(L"\xE7ED"); // RingerOff
+
+            _muteNotificationsMenuItem.Click([weakThis](auto&&, auto&&) {
+                if (auto tab{ weakThis.get() })
+                {
+                    tab->_toggleNotificationsMuted();
+                }
+            });
+            _muteNotificationsMenuItem.Text(RS_(L"MuteNotificationsText"));
+            _muteNotificationsMenuItem.Icon(muteNotificationsSymbol);
+
+            const auto muteNotificationsToolTip = RS_(L"MuteNotificationsToolTip");
+
+            WUX::Controls::ToolTipService::SetToolTip(_muteNotificationsMenuItem, box_value(muteNotificationsToolTip));
+            Automation::AutomationProperties::SetHelpText(_muteNotificationsMenuItem, muteNotificationsToolTip);
+        }
+
         // Build the menu
         Controls::MenuFlyout contextMenuFlyout;
         Controls::MenuFlyoutSeparator menuSeparator;
@@ -1844,6 +1881,7 @@ namespace winrt::TerminalApp::implementation
         contextMenuFlyout.Items().Append(_exportTabMenuItem);
         contextMenuFlyout.Items().Append(_findMenuItem);
         contextMenuFlyout.Items().Append(_restartConnectionMenuItem);
+        contextMenuFlyout.Items().Append(_muteNotificationsMenuItem);
         contextMenuFlyout.Items().Append(menuSeparator);
 
         auto closeSubMenu = _AppendCloseMenuItems(contextMenuFlyout);

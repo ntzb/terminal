@@ -957,6 +957,15 @@
   <data name="RestartConnectionToolTip" xml:space="preserve">
     <value>Restart the session in the active pane</value>
   </data>
+  <data name="MuteNotificationsText" xml:space="preserve">
+    <value>Mute notifications</value>
+  </data>
+  <data name="UnmuteNotificationsText" xml:space="preserve">
+    <value>Unmute notifications</value>
+  </data>
+  <data name="MuteNotificationsToolTip" xml:space="preserve">
+    <value>Turn desktop notifications from this tab on or off</value>
+  </data>
   <data name="SnippetPaneTitle.Text" xml:space="preserve">
     <value>Snippets</value>
     <comment>Header for a page that includes small "snippets" of text for the user to enter</comment>

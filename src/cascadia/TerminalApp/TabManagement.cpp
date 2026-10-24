@@ -1335,6 +1335,11 @@ namespace winrt::TerminalApp::implementation
     // - tab: The tab to switch to when the toast is activated.
     void TerminalPage::_SendDesktopNotification(const winrt::hstring& tabTitle, const winrt::hstring& body, const winrt::com_ptr<Tab>& tab, const winrt::TerminalApp::IPaneContent& content, const bool fromApplication)
     {
+        if (tab->NotificationsMuted())
+        {
+            return;
+        }
+
         // Don't send a notification if the window is focused and the requesting
         // pane is the active pane. The user is already looking at it.
         if (_activated && tab == _GetFocusedTabImpl())

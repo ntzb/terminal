@@ -146,6 +146,24 @@ static Handoff deserializeHandoffPayload(const uint8_t* beg, const uint8_t* end)
     return result;
 }
 
+// Appends a timestamped line to shutdown-trace.txt next to state.json, so the order of
+// end-session messages relative to the shells' exit can be checked after a restart.
+static void traceShutdown(const std::string_view event) noexcept
+try
+{
+    const auto path = std::filesystem::path{ std::wstring_view{ CascadiaSettings::SettingsDirectory() } } / L"shutdown-trace.txt";
+    std::error_code ec;
+    const auto truncate = std::filesystem::file_size(path, ec) > 64 * 1024;
+    const wil::unique_hfile file{ CreateFileW(path.c_str(), truncate ? GENERIC_WRITE : FILE_APPEND_DATA, FILE_SHARE_READ, nullptr, truncate ? CREATE_ALWAYS : OPEN_ALWAYS, FILE_ATTRIBUTE_NORMAL, nullptr) };
+    THROW_LAST_ERROR_IF(!file);
+    SYSTEMTIME t;
+    GetLocalTime(&t);
+    const auto line = fmt::format(FMT_COMPILE("{:04}-{:02}-{:02} {:02}:{:02}:{:02}.{:03} pid={} {}\r\n"), t.wYear, t.wMonth, t.wDay, t.wHour, t.wMinute, t.wSecond, t.wMilliseconds, GetCurrentProcessId(), event);
+    DWORD written;
+    THROW_IF_WIN32_BOOL_FALSE(WriteFile(file.get(), line.data(), gsl::narrow_cast<DWORD>(line.size()), &written, nullptr));
+}
+CATCH_LOG()
+
 // Either acquires unique ownership over the given `className` mutex,
 // or attempts to pass the commandline to the existing instance.
 static wil::unique_mutex acquireMutexOrAttemptHandoff(const wchar_t* className, int nCmdShow)
@@ -559,6 +577,9 @@ void WindowEmperor::HandleCommandlineArgs(int nCmdShow)
     _createMessageWindow(windowClassName.c_str());
     _setupGlobalHotkeys();
     _checkWindowsForNotificationIcon();
+    // Shut down before the console clients (default level 0x280), so the layout is
+    // persisted while their sessions are still alive.
+    LOG_IF_WIN32_BOOL_FALSE(SetProcessShutdownParameters(0x3FF, 0));
     _setupSessionPersistence(_app.Logic().Settings().GlobalSettings().ShouldUsePersistedLayout());
 
     // When the settings change, we'll want to update our global hotkeys
@@ -1164,7 +1185,8 @@ LRESULT WindowEmperor::_messageHandler(HWND window, UINT const message, WPARAM c
                         try
                         {
                             const auto windowName = strong->Logic().WindowProperties().WindowName();
-                            if (!windowName.empty())
+                            // After WM_ENDSESSION the panes may already be dead; keep the saved state.
+                            if (!windowName.empty() && !_skipPersistence)
                             {
                                 if (const auto layout = strong->Logic().GetWindowLayout())
                                 {
@@ -1295,11 +1317,20 @@ LRESULT WindowEmperor::_messageHandler(HWND window, UINT const message, WPARAM c
             // https://docs.microsoft.com/en-us/windows/win32/rstmgr/guidelines-for-applications
             // ENDSESSION_CLOSEAPP: The application is using a file that must be replaced,
             // the system is being serviced, or system resources are exhausted.
+            traceShutdown(fmt::format(FMT_COMPILE("QUERYENDSESSION lParam=0x{:x}"), static_cast<ULONG_PTR>(lParam)));
             RegisterApplicationRestart(nullptr, RESTART_NO_CRASH | RESTART_NO_HANG);
             return TRUE;
         case WM_ENDSESSION:
+            traceShutdown(fmt::format(FMT_COMPILE("ENDSESSION wParam={} lParam=0x{:x}"), wParam, static_cast<ULONG_PTR>(lParam)));
+            // wParam is FALSE when the shutdown was cancelled: keep running.
+            if (!wParam)
+            {
+                return 0;
+            }
+            _persistStateTimer.Stop();
             _finalizeSessionPersistence();
             _skipPersistence = true;
+            traceShutdown("persisted");
             PostQuitMessage(0);
             return 0;
         default:

@@ -78,13 +78,6 @@ namespace winrt::TerminalApp::implementation
 
         try
         {
-#ifdef WT_BRANDING_DEV
-            // **DEV BRANDING**: Always sleep for three seconds and then report that
-            // there is an update available. This lets us test the system.
-            co_await winrt::resume_after(std::chrono::seconds{ 3 });
-            co_await wil::resume_foreground(strongThis->Dispatcher());
-            UpdatesAvailable(true);
-#else // release build, likely has a store context
             bool packageManagerAnswered{ false };
 
             try
@@ -136,7 +129,6 @@ namespace winrt::TerminalApp::implementation
                     }
                 }
             }
-#endif
         }
         catch (...)
         {

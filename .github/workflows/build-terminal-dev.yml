@@ -5,10 +5,6 @@ on:
     branches: [sticky-notifications]
   workflow_dispatch:
 
-concurrency:
-  group: ${{ github.workflow }}-${{ github.ref }}
-  cancel-in-progress: true
-
 permissions:
   contents: read
 
@@ -16,6 +12,12 @@ jobs:
   build:
     runs-on: windows-2025-vs2026
     timeout-minutes: 300
+    # Only here: a new push may cancel a stale build, but never a release that is publishing.
+    concurrency:
+      group: ${{ github.workflow }}-${{ github.ref }}
+      cancel-in-progress: true
+    outputs:
+      version: ${{ steps.identity.outputs.version }}
     defaults:
       run:
         shell: pwsh
@@ -32,7 +34,9 @@ jobs:
           msbuild-architecture: x64
 
       - name: Set package identity
+        id: identity
         run: |
+          "version=$env:PACKAGE_VERSION" >> $env:GITHUB_OUTPUT
           if (-not $env:PACKAGE_PUBLISHER) { throw 'Repository variable PACKAGE_PUBLISHER is not set' }
           $path = Join-Path $env:GITHUB_WORKSPACE 'src\cascadia\CascadiaPackage\Package-Dev.appxmanifest'
           $xml = [xml](Get-Content -Raw $path)
@@ -118,6 +122,80 @@ jobs:
             Where-Object { $_.Directory.Name -eq 'x64' -and $_.Directory.Parent.Name -eq 'Dependencies' } |
             Copy-Item -Destination $deps
           Copy-Item .github\terminal-dev\Install.ps1 $out
+
+      - name: Write .appinstaller and zip
+        run: |
+          $v = $env:PACKAGE_VERSION
+          $out = Join-Path $env:GITHUB_WORKSPACE 'out'
+          $releases = "https://github.com/$env:GITHUB_REPOSITORY/releases"
+          $assets = "$releases/download/terminal-dev-$v"
+
+          Add-Type -AssemblyName System.IO.Compression.FileSystem
+          function Read-Manifest([string]$Path) {
+            $zip = [IO.Compression.ZipFile]::OpenRead($Path)
+            try {
+              $reader = [IO.StreamReader]::new($zip.GetEntry('AppxManifest.xml').Open())
+              try { [xml]$reader.ReadToEnd() } finally { $reader.Dispose() }
+            } finally { $zip.Dispose() }
+          }
+
+          $msixName = "WindowsTerminalDev_${v}_x64.msix"
+          $manifest = Read-Manifest (Join-Path $out $msixName)
+          # Only bundled frameworks the package actually depends on; anything else must already be installed.
+          $required = @($manifest.Package.Dependencies.PackageDependency | ForEach-Object Name)
+          $deps = @(foreach ($appx in Get-ChildItem (Join-Path $out 'Dependencies') -Filter *.appx) {
+            $id = (Read-Manifest $appx.FullName).Package.Identity
+            if ($id.Name -in $required) { [pscustomobject]@{ Identity = $id; File = $appx.Name } }
+          })
+
+          $ns = 'http://schemas.microsoft.com/appx/appinstaller/2021'
+          function Write-Package($Writer, [string]$Element, $Identity, [string]$Uri) {
+            $Writer.WriteStartElement($Element, $ns)
+            $Writer.WriteAttributeString('Name', $Identity.Name)
+            $Writer.WriteAttributeString('Publisher', $Identity.Publisher)
+            $Writer.WriteAttributeString('Version', $Identity.Version)
+            $Writer.WriteAttributeString('ProcessorArchitecture', $Identity.ProcessorArchitecture)
+            $Writer.WriteAttributeString('Uri', $Uri)
+            $Writer.WriteEndElement()
+          }
+
+          $path = Join-Path $out 'TerminalDev.appinstaller'
+          $settings = [Xml.XmlWriterSettings]::new()
+          $settings.Indent = $true
+          $settings.Encoding = [Text.UTF8Encoding]::new($false)
+          $w = [Xml.XmlWriter]::Create($path, $settings)
+          try {
+            $w.WriteStartElement('AppInstaller', $ns)
+            $w.WriteAttributeString('Version', $v)
+            $w.WriteAttributeString('Uri', "$releases/latest/download/TerminalDev.appinstaller")
+            Write-Package $w 'MainPackage' $manifest.Package.Identity "$assets/$msixName"
+            if ($deps) {
+              $w.WriteStartElement('Dependencies', $ns)
+              foreach ($dep in $deps) { Write-Package $w 'Package' $dep.Identity "$assets/$($dep.File)" }
+              $w.WriteEndElement()
+            }
+            $w.WriteStartElement('UpdateSettings', $ns)
+            $w.WriteStartElement('OnLaunch', $ns)
+            $w.WriteAttributeString('HoursBetweenUpdateChecks', '0')
+            $w.WriteAttributeString('ShowPrompt', 'false')
+            $w.WriteAttributeString('UpdateBlocksActivation', 'false')
+            $w.WriteEndElement()
+            $w.WriteStartElement('AutomaticBackgroundTask', $ns)
+            $w.WriteEndElement()
+            $w.WriteElementString('ForceUpdateFromAnyVersion', $ns, 'true')
+            $w.WriteEndElement()
+            $w.WriteEndElement()
+          } finally { $w.Dispose() }
+
+          $check = ([xml](Get-Content -Raw $path)).AppInstaller
+          if ($check.Version -ne $v -or $check.MainPackage.Version -ne $v -or $check.MainPackage.Publisher -ne $env:PACKAGE_PUBLISHER) {
+            throw 'Generated .appinstaller does not match the package'
+          }
+          Get-Content -Raw $path | Write-Host
+
+          $zip = Join-Path $env:RUNNER_TEMP "TerminalDev_${v}_x64.zip"
+          Compress-Archive -Path (Join-Path $out '*') -DestinationPath $zip
+          Move-Item $zip $out
           Get-ChildItem $out -Recurse | Select-Object FullName, Length | Format-Table -AutoSize
 
       - uses: actions/upload-artifact@main
@@ -132,3 +210,65 @@ jobs:
           name: msbuild-log-${{ github.run_number }}-${{ github.run_attempt }}
           path: msbuild.binlog
           if-no-files-found: ignore
+
+  release:
+    needs: build
+    if: github.ref == 'refs/heads/sticky-notifications'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    concurrency:
+      group: ${{ github.workflow }}-release
+      cancel-in-progress: false
+    env:
+      GH_REPO: ${{ github.repository }}
+      GH_TOKEN: ${{ github.token }}
+      # From the build job, so re-running only this job publishes the version that was built.
+      VERSION: ${{ needs.build.outputs.version }}
+    steps:
+      - uses: actions/download-artifact@main
+        with:
+          name: terminal-dev-${{ needs.build.outputs.version }}
+          path: out
+
+      - name: Publish release
+        shell: bash
+        run: |
+          set -euo pipefail
+          tag="terminal-dev-$VERSION"
+          if gh release view "$tag" >/dev/null 2>&1; then
+            # A failed earlier attempt may have left it half-published: delete it (gh release delete --cleanup-tag) and re-run.
+            echo "Release $tag already exists" >&2
+            exit 1
+          fi
+
+          prev=$(gh release list --limit 100 --json tagName,createdAt --jq 'sort_by(.createdAt) | reverse | .[].tagName' | grep '^terminal-dev-' | head -n 1 || true)
+          notes=""
+          if [ -n "$prev" ]; then
+            notes=$(gh api "repos/$GH_REPO/compare/$prev...$GITHUB_SHA" --jq '.commits[].commit.message | split("\n")[0] | "- " + .' || true)
+          fi
+          [ -n "$notes" ] || notes="Build $VERSION"
+
+          assets=(
+            "out/WindowsTerminalDev_${VERSION}_x64.msix"
+            out/Dependencies/*.appx
+            out/terminal-dev.cer
+            out/Install.ps1
+            out/TerminalDev.appinstaller
+            "out/TerminalDev_${VERSION}_x64.zip"
+          )
+          gh release create "$tag" --target "$GITHUB_SHA" --title "Terminal Dev $VERSION" --latest --notes "$notes" "${assets[@]}"
+
+          expected=$(for a in "${assets[@]}"; do basename "$a"; done | sort)
+          actual=$(gh release view "$tag" --json assets --jq '.assets[].name' | sort)
+          if [ "$expected" != "$actual" ]; then
+            echo "Release assets don't match:" >&2
+            diff <(echo "$expected") <(echo "$actual") >&2 || true
+            exit 1
+          fi
+
+          # Keep the newest five builds.
+          gh release list --limit 100 --json tagName,createdAt --jq 'sort_by(.createdAt) | reverse | .[].tagName' |
+            grep '^terminal-dev-' | tail -n +6 | while read -r old; do
+              gh release delete "$old" --cleanup-tag --yes
+            done
